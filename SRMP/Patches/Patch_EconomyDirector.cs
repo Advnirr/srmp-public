@@ -23,7 +23,7 @@ namespace SRMultiplayer.Patches
                 {
                     Ident = (ushort)id,
                     Count = count
-                }.Send();
+                }.Send(Lidgren.Network.NetDeliveryMethod.ReliableOrdered);
             }
         }
     }

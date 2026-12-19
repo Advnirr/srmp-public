@@ -80,7 +80,7 @@ namespace SRMultiplayer.Patches
             {
                 Total = Math.Max(0, __instance.GetCurrency()),
                 Adjust = -adjust
-            }.Send();
+            }.Send(Lidgren.Network.NetDeliveryMethod.ReliableOrdered);
         }
     }
 
@@ -97,7 +97,7 @@ namespace SRMultiplayer.Patches
                 Total = Math.Max(0, __instance.GetCurrency()),
                 Adjust = adjust,
                 Type = (byte)coinsType
-            }.Send();
+            }.Send(Lidgren.Network.NetDeliveryMethod.ReliableOrdered);
         }
     }
 

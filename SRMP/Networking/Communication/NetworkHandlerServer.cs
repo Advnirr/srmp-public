@@ -1686,7 +1686,7 @@ namespace SRMultiplayer.Networking
             }
 
             packet.Total = SRSingleton<SceneContext>.Instance.PlayerState.model.currency;
-            packet.SendToAllExcept(player);
+            packet.SendToAllExcept(player, NetDeliveryMethod.ReliableOrdered);
         }
 
         private static void OnPlayerFX(PacketPlayerFX packet, NetworkPlayer player)
