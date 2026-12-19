@@ -235,7 +235,9 @@ public class MultiplayerUI : SRSingleton<MultiplayerUI>
                     //only show host if not main menu
                     if (!Levels.isMainMenu())
                     {
-                        if (GUILayout.Button("Host"))
+                        if (EpicApplication.Instance?.Lobby?.IsPending == true)
+                            GUILayout.Label("Creating lobby...");
+                        else if (GUILayout.Button("Host"))
                         {
                             EpicApplication.Instance.Lobby.CreateLobby();
                             SaveSettings();
@@ -290,7 +292,7 @@ public class MultiplayerUI : SRSingleton<MultiplayerUI>
                 }
                 else
                 {
-                    if (lastCodeUse > 0f)
+                    if (lastCodeUse > 0f || EpicApplication.Instance?.Lobby?.IsPending == true && Levels.isMainMenu())
                     {
                         GUILayout.Label("Trying to connect with server code...");
                     }
@@ -473,6 +475,11 @@ public class MultiplayerUI : SRSingleton<MultiplayerUI>
     /// </summary>
     private void HostGUI()
     {
+        if (EpicApplication.Instance?.Lobby?.IsPending == true)
+        {
+            GUILayout.Label("Creating lobby...");
+            return;
+        }
         GUILayout.Label("Username: " + Globals.Username);
         if (GUILayout.Button("Change Username"))
         {

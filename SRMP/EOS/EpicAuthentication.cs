@@ -97,7 +97,8 @@ namespace SRMultiplayer.EpicSDK
             {
                 DeviceCreated = true;
                 
-                Login(Globals.Username);
+                if (!string.IsNullOrWhiteSpace(Globals.Username))
+                    Login(Globals.Username);
             }
             else if (Common.IsOperationComplete(data.ResultCode))
             {

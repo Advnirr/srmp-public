@@ -52,6 +52,7 @@ namespace SRMultiplayer.Networking
                 case PacketType.Ping: OnPing(new PacketPing(im), player); break;
                 //Actors
                 case PacketType.ActorSpawn: OnActorSpawn(new PacketActorSpawn(im), player); break;
+                case PacketType.ActorPickup: OnActorPickup(new PacketActorPickup(im), player); break;
                 case PacketType.ActorDestroy: OnActorDestroy(new PacketActorDestroy(im), player); break;
                 case PacketType.ActorPosition: OnActorPosition(new PacketActorPosition(im), player); break;
                 case PacketType.ActorOwner: OnActorOwner(new PacketActorOwner(im), player); break;
@@ -973,7 +974,7 @@ namespace SRMultiplayer.Networking
 
             foreach (var p in Globals.Players.Values.ToList())
             {
-                if (p.ID != player.ID && Vector3.Distance(p.transform.position, packet.Position) < 100)
+                if (p.ID != Globals.LocalID && p.ID != player.ID && p.HasLoaded && Vector3.Distance(p.transform.position, packet.Position) < 100)
                 {
                     packet.Send(p, NetDeliveryMethod.Unreliable);
                 }
@@ -1496,19 +1497,49 @@ namespace SRMultiplayer.Networking
             packet.SendToAllExcept(player);
         }
 
+        private static void OnActorPickup(PacketActorPickup packet, NetworkPlayer player)
+        {
+            Globals.Actors.TryGetValue(packet.ID, out var actor);
+            if (packet.Action == PacketActorPickup.Cancel)
+            {
+                if (actor != null && actor.Owner == player.ID && actor.PickupTicket == packet.Ticket)
+                    actor.PickupTicket = 0;
+                return;
+            }
+            if (packet.Action != PacketActorPickup.Request) return;
+
+            // Capture and reservation share the ordered channel. Freeze ownership until
+            // the client either commits via ActorDestroy or cancels a failed pickup.
+            packet.Action = PacketActorPickup.Denied;
+            if (actor != null && actor.Owner == player.ID && packet.Ticket != 0 &&
+                actor.PickupTicket == 0 && actor.GetComponent<Vacuumable>() != null)
+            {
+                actor.PickupTicket = packet.Ticket;
+                packet.Action = PacketActorPickup.Granted;
+            }
+            packet.Send(player, NetDeliveryMethod.ReliableOrdered);
+        }
+
         private static void OnActorOwner(PacketActorOwner packet, NetworkPlayer player)
         {
             if (Globals.Actors.TryGetValue(packet.ID, out NetworkActor netActor))
             {
+                if (netActor.PickupTicket != 0 || (packet.Owner != 0 && packet.Owner != player.ID))
+                {
+                    packet.Owner = netActor.Owner;
+                    packet.Send(player, NetDeliveryMethod.ReliableOrdered);
+                    return;
+                }
                 if (packet.Owner == 0 && netActor.Owner == player.ID)
                 {
                     netActor.SetOwnership(0);
-                    packet.SendToAll();
+                    packet.Owner = netActor.Owner;
+                    packet.SendToAll(NetDeliveryMethod.ReliableOrdered);
                 }
                 else if (packet.Owner != 0)
                 {
                     netActor.SetOwnership(packet.Owner);
-                    packet.SendToAll();
+                    packet.SendToAll(NetDeliveryMethod.ReliableOrdered);
                 }
                 else
                 {
@@ -1548,7 +1579,7 @@ namespace SRMultiplayer.Networking
                 netActor.OnDestroyEffect();
                 Destroyer.DestroyActor(netActor.gameObject, "NetworkHandlerServer.OnActorDestroy");
 
-                packet.SendToAllExcept(player);
+                packet.SendToAllExcept(player, NetDeliveryMethod.ReliableOrdered);
                 Globals.Actors.Remove(netActor.ID);
             }
         }
@@ -1574,7 +1605,7 @@ namespace SRMultiplayer.Networking
                 }
 
                 packet.Owner = player.ID;
-                packet.SendToAllExcept(player);
+                packet.SendToAllExcept(player, NetDeliveryMethod.ReliableOrdered);
 
                 Globals.Actors.Add(netActor.ID, netActor);
             }

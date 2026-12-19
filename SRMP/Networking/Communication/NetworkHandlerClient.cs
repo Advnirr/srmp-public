@@ -60,6 +60,12 @@ namespace SRMultiplayer.Networking
                 //Actors
                 case PacketType.Actors: OnActors(new PacketActors(im)); break;
                 case PacketType.ActorSpawn: OnActorSpawn(new PacketActorSpawn(im)); break;
+                case PacketType.ActorPickup:
+                    var reply = new PacketActorPickup(im);
+                    if (Globals.Actors.TryGetValue(reply.ID, out var target) && target != null &&
+                        target.PickupTicket == reply.Ticket)
+                        target.PickupReply = reply.Action;
+                    break;
                 case PacketType.ActorDestroy: OnActorDestroy(new PacketActorDestroy(im)); break;
                 case PacketType.ActorOwner: OnActorOwner(new PacketActorOwner(im)); break;
                 case PacketType.ActorPosition: OnActorPosition(new PacketActorPosition(im)); break;
@@ -2405,14 +2411,14 @@ namespace SRMultiplayer.Networking
             if (Globals.Players.TryGetValue(packet.ID, out NetworkPlayer player))
             {
                 GameObject.Destroy(player.gameObject);
+                // Only the host maps player IDs to EOS peers.
                 Globals.Players.Remove(packet.ID);
-                Globals.EpicToPlayer.Remove(Globals.PlayerToEpic[packet.ID]);
-                Globals.PlayerToEpic.Remove(packet.ID);
             }
         }
 
         private static void OnPlayerJoined(PacketPlayerJoined packet)
         {
+            if (Globals.Players.ContainsKey(packet.ID)) return;
             var playerObj = new GameObject($"{packet.Username} ({packet.ID})");
             var player = playerObj.AddComponent<NetworkPlayer>();
             player.ID = packet.ID;

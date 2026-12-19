@@ -21,6 +21,8 @@ namespace SRMultiplayer.Networking
     {
         public int ID { get; internal set; }
         public byte Owner;
+        internal int PickupTicket;
+        internal byte PickupReply;
         public ushort Ident;
         public byte RegionSet;
         public bool IsLocal { get { return Owner == Globals.LocalID; } }
@@ -82,7 +84,7 @@ namespace SRMultiplayer.Networking
 
         private void OnDisable()
         {
-            if (IsLocal)
+            if (IsLocal && PickupTicket == 0 && Globals.Actors.ContainsKey(ID))
             {
                 DropOwnership();
             }
@@ -193,6 +195,7 @@ namespace SRMultiplayer.Networking
 
         public void TakeOwnership()
         {
+            if (PickupTicket != 0) return;
             if (Globals.IsServer)
             {
                 SetOwnership(Globals.LocalID);
@@ -218,6 +221,7 @@ namespace SRMultiplayer.Networking
 
         public void SetOwnership(byte id)
         {
+            if (Globals.IsServer && Owner != id) PickupTicket = 0;
             Owner = id;
 
             if (Owner != Globals.LocalID)

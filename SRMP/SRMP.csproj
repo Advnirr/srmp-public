@@ -1437,6 +1437,7 @@
     <Compile Include="Packets\_Classes\PacketAttribute.cs" />
     <Compile Include="Packets\_Classes\PacketType.cs" />
     <Compile Include="Packets\Actors\PacketActorDestroy.cs" />
+    <Compile Include="Packets\Actors\PacketActorPickup.cs" />
     <Compile Include="Packets\Actors\PacketActorOwner.cs" />
     <Compile Include="Packets\Actors\PacketActorPosition.cs" />
     <Compile Include="Packets\Actors\PacketActorSpawn.cs" />

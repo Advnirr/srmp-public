@@ -16,6 +16,17 @@ namespace SRMultiplayer.EpicSDK
     public class EpicLobby
     {
         private LobbyInterface lobbyInterface;
+        private object pendingRequest;
+        public bool IsPending => pendingRequest != null;
+
+        // EOS completes asynchronously. A callback from a previous scene must not
+        // consume a newer request or start a second server on the same player.
+        private bool CompleteRequest(object token)
+        {
+            if (token == null || token != pendingRequest) return false;
+            pendingRequest = null;
+            return !IsInLobby && NetworkServer == null && NetworkClient == null;
+        }
 
         private ulong? addNotifyLobbyMemberStatusReceivedHandle;
         private ulong? addNotifyLobbyMemberUpdateReceivedHandle;
@@ -136,25 +147,18 @@ namespace SRMultiplayer.EpicSDK
         private void OnLobbyMemberStatusReceived(ref LobbyMemberStatusReceivedCallbackInfo data)
         {
             SRMultiplayer.SRMP.Log($"{data.LobbyId} {data.TargetUserId} {data.CurrentStatus}");
-            if(data.TargetUserId == SRSingleton<EpicApplication>.Instance.Authentication.ProductUserId)
+            if (data.LobbyId == LobbyId && data.TargetUserId == SRSingleton<EpicApplication>.Instance.Authentication.ProductUserId)
             {
                 if(data.CurrentStatus == LobbyMemberStatus.Closed)
                 {
-                    NetworkClient.Shutdown();
-                    NetworkClient = null;
-                    UnregisterEvents();
-                    LobbyId = null;
+                    ForceReset("lobby closed");
                 }
             }
         }
 
         public void CreateLobby()
         {
-            if(LobbyId != null)
-            {
-                SRMultiplayer.SRMP.Log($"Already in a lobby");
-                return;
-            }
+            if (IsPending || IsInLobby || !Globals.GameLoaded || Globals.LocalPlayer != null) return;
 
             var createLobbyOptions = new CreateLobbyOptions()
             {
@@ -179,16 +183,16 @@ namespace SRMultiplayer.EpicSDK
                 PermissionLevel = LobbyPermissionLevel.Joinviapresence,
                 PresenceEnabled = false,
             };
-            lobbyInterface.CreateLobby(ref createLobbyOptions, null, OnCreateLobby);
+            pendingRequest = new object();
+            try { lobbyInterface.CreateLobby(ref createLobbyOptions, pendingRequest, OnCreateLobby); }
+            catch { pendingRequest = null; throw; }
         }
 
         private void OnCreateLobby(ref CreateLobbyCallbackInfo data)
         {
-            SRMultiplayer.SRMP.Log($"Result -> {data.ResultCode}");
-            if(data.ResultCode != Result.Success)
-            {
-                return;
-            }
+            if (!CompleteRequest(data.ClientData) || !Globals.GameLoaded || Globals.LocalPlayer != null) return;
+            SRMP.Log($"[Lobby] Create: {data.ResultCode}");
+            if (data.ResultCode != Result.Success) return;
 
             IsLobbyOwner = true;
             LobbyId = data.LobbyId;
@@ -200,11 +204,7 @@ namespace SRMultiplayer.EpicSDK
 
         public void JoinLobby(string lobbyId)
         {
-            if (LobbyId != null)
-            {
-                SRMultiplayer.SRMP.Log($"Already in a lobby");
-                return;
-            }
+            if (IsPending || IsInLobby) return;
 
             var joinLobbyOptions = new JoinLobbyByIdOptions()
             {
@@ -220,11 +220,14 @@ namespace SRMultiplayer.EpicSDK
                 PresenceEnabled = false,
                 LobbyId = lobbyId
             };
-            lobbyInterface.JoinLobbyById(ref joinLobbyOptions, null, OnJoinLobby);
+            pendingRequest = new object();
+            try { lobbyInterface.JoinLobbyById(ref joinLobbyOptions, pendingRequest, OnJoinLobby); }
+            catch { pendingRequest = null; throw; }
         }
 
         private void OnJoinLobby(ref JoinLobbyByIdCallbackInfo data)
         {
+            if (!CompleteRequest(data.ClientData)) return;
             SRMultiplayer.SRMP.Log($"Result -> {data.ResultCode}");
             if(data.ResultCode != Result.Success)
             {
@@ -238,21 +241,22 @@ namespace SRMultiplayer.EpicSDK
             var lobbyDetails = GetLobbyDetails();
             if(lobbyDetails == null)
             {
-                SRMultiplayer.SRMP.Log($"Couldn't get LobbyDetails");
+                SRMP.Log("Could not get lobby details; leaving lobby");
+                LeaveLobby();
                 return;
             }
             var lobbyDetailsGetLobbyOwnerOptions = new LobbyDetailsGetLobbyOwnerOptions() { };
             var ownerUserId = lobbyDetails.GetLobbyOwner(ref lobbyDetailsGetLobbyOwnerOptions);
-            if(ownerUserId == null)
+            lobbyDetails.Release();
+            if (ownerUserId == null)
             {
-                SRMultiplayer.SRMP.Log($"Couldn't get LobbyOwner");
+                SRMP.Log("Could not get lobby owner; leaving lobby");
+                LeaveLobby();
                 return;
             }
 
             NetworkClient = SRSingleton<EpicApplication>.Instance.CreateClient();
             NetworkClient.Connect(ownerUserId);
-
-            lobbyDetails.Release();
         }
 
         public void LeaveLobby()
@@ -270,6 +274,7 @@ namespace SRMultiplayer.EpicSDK
 
         private void OnLeaveLobby(ref LeaveLobbyCallbackInfo data)
         {
+            if (!IsInLobby || IsLobbyOwner || (data.LobbyId != null && data.LobbyId != LobbyId)) return;
             SRMP.Log($"Result -> {data.ResultCode}");
             if(data.ResultCode != Result.Success)
             {
@@ -279,7 +284,7 @@ namespace SRMultiplayer.EpicSDK
                 return;
             }
 
-            NetworkClient.Shutdown();
+            NetworkClient?.Shutdown();
             NetworkClient = null;
             UnregisterEvents();
             LobbyId = null;
@@ -296,6 +301,7 @@ namespace SRMultiplayer.EpicSDK
         /// </summary>
         public void ForceReset(string reason)
         {
+            pendingRequest = null;
             if (LobbyId == null && NetworkClient == null && NetworkServer == null) return;
 
             SRMP.Log($"[Lobby] Forcing local lobby state reset: {reason}");
@@ -343,6 +349,7 @@ namespace SRMultiplayer.EpicSDK
 
         private void OnDestroyLobby(ref DestroyLobbyCallbackInfo data)
         {
+            if (!IsLobbyOwner || (data.LobbyId != null && data.LobbyId != LobbyId)) return;
             SRMP.Log($"Result -> {data.ResultCode}");
             if (data.ResultCode != Result.Success)
             {
@@ -350,8 +357,9 @@ namespace SRMultiplayer.EpicSDK
                 return;
             }
 
-            NetworkServer.Shutdown();
+            NetworkServer?.Shutdown();
             NetworkServer = null;
+            IsLobbyOwner = false;
             UnregisterEvents();
             LobbyId = null;
         }

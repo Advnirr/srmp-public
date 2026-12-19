@@ -132,5 +132,6 @@
         Pong = 118,
         PlayerPings = 119,
         NameSuggestions = 120,
+        ActorPickup = 123, // 121 and 122 are used by the winter mod.
     }
 }

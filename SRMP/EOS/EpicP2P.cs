@@ -2,24 +2,82 @@
 using Epic.OnlineServices.P2P;
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using Lidgren.Network;
-using SRMultiplayer.EpicSDK;
 using SRMultiplayer.Packets;
 
 namespace SRMultiplayer.EpicSDK
 {
     public abstract class EpicP2P
     {
-        internal class IncompletePacket
+        private const int ChunkSize = 1000;
+        private sealed class IncompletePacket
         {
-            public byte[][] fragments;
-            public byte fragIndex;
-            public byte fragTotal;
+            public PacketType Type;
+            public int Count;
+            public int Next;
+            public readonly List<byte> Data = new List<byte>();
         }
-        internal Dictionary<PacketType, IncompletePacket> incompletePackets = new Dictionary<PacketType, IncompletePacket>();
+        private readonly Dictionary<ProductUserId, IncompletePacket> incompletePackets = new Dictionary<ProductUserId, IncompletePacket>();
+
+        protected void ForgetFragments(ProductUserId peer) => incompletePackets.Remove(peer);
+
+        protected void SendMessage(ProductUserId peer, IPacket packet, PacketReliability reliability)
+        {
+            var message = new NetOutgoingMessage { Data = Array.Empty<byte>() };
+            packet.Serialize(message);
+            var length = message.LengthBytes;
+            var count = (length + ChunkSize - 1) / ChunkSize;
+            if (count > byte.MaxValue)
+            {
+                SRMP.Log($"Packet {packet.GetPacketType()} exceeds the fragment limit: {length} bytes");
+                return;
+            }
+            // The wire header has no message ID. Keep every multipart message contiguous.
+            if (count > 1) reliability = PacketReliability.ReliableOrdered;
+            var type = (ushort)packet.GetPacketType();
+            for (int i = 0; i < count; ++i)
+            {
+                int offset = i * ChunkSize;
+                int size = Math.Min(ChunkSize, length - offset);
+                var data = new byte[4 + size];
+                data[0] = (byte)type;
+                data[1] = (byte)(type >> 8);
+                data[2] = (byte)i;
+                data[3] = (byte)count;
+                Buffer.BlockCopy(message.Data, offset, data, 4, size);
+                SendDataInternal(peer, data, reliability);
+            }
+        }
+
+        protected bool ReadMessage(ProductUserId peer, ref NetIncomingMessage im, out PacketType type)
+        {
+            type = PacketType.Unknown;
+            if (im.LengthBytes < 5) return false;
+            type = (PacketType)im.ReadUInt16();
+            int index = im.ReadByte(), count = im.ReadByte();
+            if (index >= count) return false;
+            int size = im.LengthBytes - 4;
+            byte[] data;
+            if (count == 1)
+            {
+                data = new byte[size];
+                Buffer.BlockCopy(im.Data, 4, data, 0, size);
+            }
+            else
+            {
+                if (index == 0)
+                    incompletePackets[peer] = new IncompletePacket { Type = type, Count = count };
+                if (!incompletePackets.TryGetValue(peer, out var pending) || pending.Type != type ||
+                    pending.Count != count || pending.Next != index) return false;
+                pending.Data.AddRange(new ArraySegment<byte>(im.Data, 4, size));
+                if (++pending.Next < count) return false;
+                data = pending.Data.ToArray();
+                incompletePackets.Remove(peer);
+            }
+            // Authentication uses a raw payload; other packets repeat their type.
+            im = new NetIncomingMessage { Data = data, LengthBytes = data.Length };
+            return type == PacketType.Authentication || (data.Length >= 2 && im.ReadUInt16() == (ushort)type);
+        }
         
         private static SocketId SRMP_SOCKETID = new SocketId { SocketName = "SRMP" };
 
@@ -32,7 +90,7 @@ namespace SRMultiplayer.EpicSDK
         private ulong? notifyPeerConnectionEstablishedHandle;
         private ulong? notifyPeerConnectionInterruptedHandle;
 
-        private List<Action> queuedActions = new List<Action>();
+        private readonly Queue<Action> queuedActions = new Queue<Action>();
 
         public EpicP2P(P2PInterface p2PInterface, bool isServer)
         {
@@ -42,22 +100,11 @@ namespace SRMultiplayer.EpicSDK
 
         public void Tick()
         {
-            // foreach (var packet in incompletePackets)
-            // {
-            //     if (packet.Value.initTime > Time.unscaledTime + 7.5f)
-            //     {
-            //         incompletePackets.Remove(packet.Key);
-            //     }
-            // }
-            
+            // Register peers before dispatching authentication received in the same tick.
+            int count = queuedActions.Count;
+            while (count-- > 0 && queuedActions.Count > 0)
+                queuedActions.Dequeue()();
             Receive();
-
-            var actionCount = queuedActions.Count;
-            for (int i = 0; i < actionCount; i++)
-            {
-                queuedActions[0]();
-                queuedActions.RemoveAt(0);
-            }
         }
 
         protected void SetRelayControl(RelayControl relayControl)
@@ -140,6 +187,8 @@ namespace SRMultiplayer.EpicSDK
                 notifyPeerConnectionInterruptedHandle = null;
             }
 
+            queuedActions.Clear();
+            incompletePackets.Clear();
             OnShutdown();
         }
 
@@ -150,7 +199,7 @@ namespace SRMultiplayer.EpicSDK
             var getNextReceivedPacketSizeOptions = new GetNextReceivedPacketSizeOptions()
             {
                 LocalUserId = EpicApplication.Instance.Authentication.ProductUserId,
-                RequestedChannel = null
+                RequestedChannel = 0
             };
             while (true)
             {
@@ -171,15 +220,11 @@ namespace SRMultiplayer.EpicSDK
                 ProductUserId senderUserId = null;
                 SocketId socketId = SocketId.Empty;
                 ArraySegment<byte> buffer = new ArraySegment<byte>(new byte[outPacketSizeBytes]);
-                p2PInterface.ReceivePacket(ref receivePacketOptions, ref senderUserId, ref socketId, out byte outChannel, buffer, out uint outBytesWritten);
-
-                if(senderUserId != null && outBytesWritten > 0)
-                {
-                    NetIncomingMessage incomingMessage = new NetIncomingMessage();
-                    incomingMessage.LengthBytes = (int)outBytesWritten;
-                    incomingMessage.Data = buffer.Take((int)outBytesWritten).ToArray();
-                    OnMessageReceived(senderUserId, outChannel, ref incomingMessage);
-                }   
+                var received = p2PInterface.ReceivePacket(ref receivePacketOptions, ref senderUserId, ref socketId, out byte outChannel, buffer, out uint outBytesWritten);
+                if (received != Result.Success) break;
+                if (senderUserId == null || socketId.SocketName != SRMP_SOCKETID.SocketName || outBytesWritten < 4) continue;
+                var incomingMessage = new NetIncomingMessage { Data = buffer.Array, LengthBytes = (int)outBytesWritten };
+                OnMessageReceived(senderUserId, outChannel, ref incomingMessage);
             }
         }
 
@@ -211,7 +256,7 @@ namespace SRMultiplayer.EpicSDK
         private void OnPeerConnectionInterrupted(ref OnPeerConnectionInterruptedInfo data)
         {
             var queuedData = data;
-            queuedActions.Add(() =>
+            queuedActions.Enqueue(() =>
             {
                 OnConnectionInterrupted(queuedData.RemoteUserId);
             });
@@ -226,7 +271,7 @@ namespace SRMultiplayer.EpicSDK
         {
             SRMP.Log("Peer connection established!");
             var queuedData = data;
-            queuedActions.Add(() =>
+            queuedActions.Enqueue(() =>
             {
                 OnConnected(queuedData.RemoteUserId, queuedData.NetworkType, queuedData.ConnectionType);
             });
@@ -237,7 +282,7 @@ namespace SRMultiplayer.EpicSDK
         private void OnPeerConnectionClosed(ref OnRemoteConnectionClosedInfo data)
         {
             var queuedData = data;
-            queuedActions.Add(() =>
+            queuedActions.Enqueue(() =>
             {
                 OnDisconnected(queuedData.RemoteUserId, queuedData.Reason);
             });
@@ -256,7 +301,7 @@ namespace SRMultiplayer.EpicSDK
             if (isServer)
             {
                 var queuedData = data;
-                queuedActions.Add(new Action(() =>
+                queuedActions.Enqueue(new Action(() =>
                 {
                     OnConnectionRequest(queuedData.RemoteUserId);
                 }));

@@ -57,7 +57,7 @@ namespace SRMultiplayer.Patches
                     RegionSet = (byte)regionSetId,
                     Position = gameObj.transform.position,
                     Rotation = gameObj.transform.rotation
-                }.Send();
+                }.Send(Lidgren.Network.NetDeliveryMethod.ReliableOrdered);
 
                 Globals.Actors.Add(netActor.ID, netActor);
             }

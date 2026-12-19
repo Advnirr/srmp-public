@@ -196,8 +196,8 @@ namespace SRMultiplayer
         {
             base.OnDestroy();
 
-            NetworkClient.Instance.Shutdown();
-            NetworkServer.Instance.Shutdown();
+            NetworkClient.Instance?.Shutdown();
+            NetworkServer.Instance?.Shutdown();
         }
 
         /// <summary>

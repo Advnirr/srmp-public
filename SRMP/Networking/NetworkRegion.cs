@@ -24,6 +24,7 @@ namespace SRMultiplayer.Networking
 
         public void AddPlayer(NetworkPlayer player)
         {
+            if (Players.Contains(player)) return;
             if (Players.Count == 0 && FastForwarder != null)
             {
                 SRSingleton<GameContext>.Instance.StartCoroutine(FastForwarder.OnFastForward());
@@ -31,6 +32,7 @@ namespace SRMultiplayer.Networking
 
             Players.Add(player);
             player.Regions.Add(this);
+            if (player.ID == Globals.LocalID) return;
             var netActors = Region.members.Data.Select(m => m?.GetComponent<NetworkActor>())
                 .Where(a => a != null && !a.KnownPlayers.Contains(player)).ToList();
             foreach (var netActor in netActors)
@@ -57,7 +59,7 @@ namespace SRMultiplayer.Networking
                     NicknameModValue = nicknamesEnabled ? (string)a.GetComponent(AccessTools.TypeByName("Nicknames.SlimeNickname")).GetField("Name") : null,
 #endif            
                 }).ToList()
-            }.Send(player);
+            }.Send(player, NetDeliveryMethod.ReliableOrdered);
             //SRMP.Log($"{player} loaded into {name} with {netActors.Count} unknown network actors ({Region.members.GetCount()} actors total)");
 
         }

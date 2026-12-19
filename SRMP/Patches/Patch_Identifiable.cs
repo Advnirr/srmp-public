@@ -51,7 +51,7 @@ namespace SRMultiplayer.Patches
                     new PacketActorDestroy()
                     {
                         ID = netActor.ID
-                    }.Send();
+                    }.Send(Lidgren.Network.NetDeliveryMethod.ReliableOrdered);
                 }
             }
         }

@@ -19,8 +19,6 @@ namespace SRMultiplayer.Networking
     public class NetworkServer : EpicP2P
     {
         public static NetworkServer Instance { get; private set; }
-        private byte nextPlayerId = 2;
-        private Queue<byte> freeIds = new Queue<byte>();
 
         public ServerStatus status;
         
@@ -38,7 +36,13 @@ namespace SRMultiplayer.Networking
         
         public void StartListen()
         {
-            // EOS SRMP Stuff
+            // Never attach a second movement controller to the host's character.
+            if (status == ServerStatus.Running || Globals.LocalPlayer != null ||
+                SRSingleton<SceneContext>.Instance.Player.GetComponent<NetworkPlayer>() != null)
+            {
+                SRMP.Log("[Host] Ignoring duplicate StartListen");
+                return;
+            }
             SetupP2P();
             SRSingleton<EpicApplication>.Instance.Metrics.BeginSession();
 
@@ -109,46 +113,17 @@ namespace SRMultiplayer.Networking
         public void SendPacket(ProductUserId targetUserId, IPacket packet,
             PacketReliability packetReliability = PacketReliability.ReliableOrdered)//, byte channel = 0)
         {
-            NetOutgoingMessage om = new NetOutgoingMessage
-            {
-                Data = Array.Empty<byte>()
-            };
-
-            packet.Serialize(om);
-            
-            var fragCount = (om.m_data.Length + 999) / 1000;
-            var payload = om.m_data;
-            var len = payload.Length;
-            
-            byte[] packetTypeAsBytes = BitConverter.GetBytes((ushort)packet.GetPacketType());
-            
-            for (byte i = 0; i < fragCount; i++)
-            {
-                var offset = i * 1000;
-                var chunkSize = Math.Min(1000, len - offset);
-                
-                var buffer = new byte[4 + chunkSize];
-                buffer[0] = packetTypeAsBytes[0];
-                buffer[1] = packetTypeAsBytes[1];
-                buffer[2] = i;
-                buffer[3] = (byte)fragCount;
-
-                Buffer.BlockCopy(payload, offset, buffer, 4, chunkSize);
-
-                SendDataInternal(targetUserId, buffer, packetReliability);
-            }
-
-            //SRMP.Log($"SEND {packet.GetPacketType()} {{ {BitConverter.ToString(om.m_data)} }}");
+            if (targetUserId == EpicApplication.Instance.Authentication.ProductUserId) return;
+            SendMessage(targetUserId, packet, packetReliability);
         }
 
         public void SendPacketToAll(IPacket packet, ProductUserId except = null, PacketReliability packetReliability = PacketReliability.ReliableOrdered)//, byte channel = 0)
         {
-            var self = EpicApplication.Instance.Authentication.ProductUserId;
-            foreach (var player in Globals.EpicToPlayer.Keys)
+            foreach (var entry in Globals.PlayerToEpic)
             {
-                if (except == player || player == self) continue;
-
-                SendPacket(player, packet, packetReliability);
+                if (entry.Key == Globals.LocalID || entry.Value == except) continue;
+                if (!Globals.Players.TryGetValue(entry.Key, out var player) || player.State != NetworkPlayerState.Connected) continue;
+                SendPacket(entry.Value, packet, packetReliability);
             }
         }
 
@@ -161,52 +136,7 @@ namespace SRMultiplayer.Networking
                 //SRMP.Log("Received Packet Fragment");
                 try
                 {
-                    PacketType packetType = (PacketType)im.ReadUInt16();
-                    //SRMP.Log($"Packet Frag Type: {packetType}");
-                    byte fragmentIndex = im.ReadByte();
-                    byte totalFragments = im.ReadByte();
-
-                    byte[] payload = im.Data.Skip(4).ToArray();
-
-                    if (!incompletePackets.TryGetValue(packetType, out var msg))
-                    {
-                        msg = new IncompletePacket
-                        {
-                            fragments = new byte[totalFragments][],
-                            fragTotal = totalFragments,
-                            fragIndex = 0,
-                        };
-                        incompletePackets[packetType] = msg;
-                    }
-                    if (msg.fragments[fragmentIndex] == null)
-                    {
-                        msg.fragments[fragmentIndex] = payload;
-                        msg.fragIndex++;
-                    }
-
-                    if (msg.fragIndex >= msg.fragTotal)
-                    {
-                        List<byte> completeData = new List<byte>();
-                        int debugLogIndex = 0;
-                        foreach (var frag in msg.fragments)
-                        {            
-                            debugLogIndex++;
-                            completeData.AddRange(frag);
-                        }
-                        //SRMP.Log("Packet Fragments combined");
-
-                        incompletePackets.Remove(packetType);
-                        im = new NetIncomingMessage
-                        {
-                            m_data = completeData.ToArray(),
-                            LengthBytes = completeData.Count,
-                            m_readPosition = 16,
-                        };
-                        
-                        //SRMP.Log($"RECV {packetType} {{ {BitConverter.ToString(im.m_data)} }}");
-                    }
-                    else
-                        return;
+                    if (!ReadMessage(senderUserId, ref im, out var packetType)) return;
                     
                     if(player.State == NetworkPlayerState.Authenticating)
                     {
@@ -242,15 +172,16 @@ namespace SRMultiplayer.Networking
         
         public override void OnConnected(ProductUserId remoteUserId, NetworkConnectionType networkType, ConnectionEstablishedType connectionType)
         {
-            byte nextId;
-            if (freeIds.Count > 0)
+            if (Globals.EpicToPlayer.ContainsKey(remoteUserId)) return;
+            // Scan the live roster instead of wrapping a byte counter into host ID 1.
+            int available = 2;
+            while (available <= byte.MaxValue && Globals.Players.ContainsKey((byte)available)) available++;
+            if (available > byte.MaxValue)
             {
-                nextId = freeIds.Dequeue();
+                CloseConnection(remoteUserId);
+                return;
             }
-            else
-            {
-                nextId = nextPlayerId++;
-            }
+            byte nextId = (byte)available;
             
             
             Globals.PlayerToEpic.Add(nextId, remoteUserId);
@@ -326,8 +257,10 @@ namespace SRMultiplayer.Networking
             hail.Write((byte)0);
             hail.Write((byte)1);
             hail.Write(pid);
-            hail.Write(Globals.Players.Count);
-            foreach (var p in Globals.Players.Values.ToList())
+            var roster = Globals.Players.Values.Where(p => p == player || p.ID == Globals.LocalID ||
+                p.State == NetworkPlayerState.Connected).ToList();
+            hail.Write(roster.Count);
+            foreach (var p in roster)
             {
                 hail.Write(p.ID);
                 hail.Write(p.Username);
@@ -347,8 +280,11 @@ namespace SRMultiplayer.Networking
 
         public override void OnDisconnected(ProductUserId remoteUserId, ConnectionClosedReason reason)
         {
+            ForgetFragments(remoteUserId);
             if (Globals.EpicToPlayer.TryGetValue(remoteUserId, out var player))
             {
+                Globals.EpicToPlayer.Remove(remoteUserId);
+                Globals.PlayerToEpic.Remove(player);
                 ReclaimPlayerOwnership(player);
 
                 if (Globals.Players.TryGetValue(player, out var leaving) && leaving != null)
@@ -363,13 +299,10 @@ namespace SRMultiplayer.Networking
                 }
 
                 Globals.Players.Remove(player);
-                Globals.EpicToPlayer.Remove(remoteUserId);
-                Globals.PlayerToEpic.Remove(player);
-                
                 new PacketPlayerLeft()
                 {
                     ID = player
-                }.SendToAll();
+                }.SendToAll(NetDeliveryMethod.ReliableOrdered);
             }
         }
 
@@ -381,10 +314,14 @@ namespace SRMultiplayer.Networking
         private void ReclaimPlayerOwnership(byte leavingId)
         {
             int actors = 0;
+            Globals.Players.TryGetValue(leavingId, out var leaving);
             foreach (var actor in Globals.Actors.Values.ToList())
             {
-                if (actor == null || actor.Owner != leavingId) continue;
+                if (actor == null) continue;
+                actor.KnownPlayers.Remove(leaving);
+                if (actor.Owner != leavingId) continue;
 
+                actor.PickupTicket = 0;
                 actor.Owner = Globals.LocalID;
                 actors++;
 

@@ -1,12 +1,24 @@
-# SRMP Revival
+# SRMP Revival: co-op fixes for Slime Rancher 1
 
-SRMP is the Slime Rancher Multiplayer Mod originally created by SatyPardus. This repository is being revived for **Slime Rancher 1** and keeps the later networking/EOS/mod-compatibility work already present in the project.
+This fork of [cachenetworks/srmp-public](https://github.com/cachenetworks/srmp-public) contains the **mp5** fixes for the SRML build. SRMP was originally created by SatyPardus.
 
-> This is for Slime Rancher 1. It is not a Slime Rancher 2 port.
+- The host reserves an item before a client can vacuum it into inventory. Failed pickups release the reservation.
+- Repeated Host clicks and late EOS callbacks no longer start a second server on the same player.
+- Packet fragments are tracked per peer. The host skips sending packets to itself and clears peer state on disconnect.
 
-## Easy installation
+## Using this fork
 
-The revival uses the **SRML build** as the supported installation path.
+1. Back up your world before testing. These changes do not repair existing duplicates or recover missing slimes.
+2. Install SRML for the Windows version of Slime Rancher 1 (including Steam Proton). Launch once and close the game.
+3. [Build the SRML configuration](#building) from this branch. Copy `Builds/SRMP/SRMP.dll` to `SRML/Mods/SRMP.dll` next to the game executable. Move any old `SRML/Libs/SRMP.dll` outside the game folder.
+4. Use the same build on both machines. The menu shows **v1634** for both mp4 and mp5; only mp5 includes the duplicate host fix. Builds using protocol 1630 are incompatible.
+5. Load a world and click **Host**. Share the server code privately. The other player can enter it under **Join** in the main menu.
+
+Tested startup under Proton. Pickup contention and repeated lobby callbacks were tested with simulated peers. A full two-player regression run is still pending.
+
+## Upstream release installer
+
+The steps below are for packaged upstream releases, not for building this fork.
 
 1. Install SRML for Slime Rancher 1 and launch the game once.
 2. Close Slime Rancher.

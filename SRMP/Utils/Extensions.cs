@@ -134,7 +134,8 @@ namespace SRMultiplayer
                 return;
             }
 
-            NetworkServer.Instance.SendPacket(Globals.PlayerToEpic[player.ID], packet, GetEpicReliability(method));
+            if (player == null || player.ID == Globals.LocalID || !Globals.PlayerToEpic.TryGetValue(player.ID, out var peer)) return;
+            NetworkServer.Instance.SendPacket(peer, packet, GetEpicReliability(method));
         }
 
         public static void SendToAll(this Packet packet, NetDeliveryMethod method = NetDeliveryMethod.Unreliable,
